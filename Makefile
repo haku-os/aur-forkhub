@@ -1,0 +1,20 @@
+PREFIX ?= /usr
+DESTDIR ?=
+
+.PHONY: install test check
+
+install:
+	install -Dm755 bin/forkhub "$(DESTDIR)$(PREFIX)/bin/forkhub"
+	install -Dm644 systemd/forkhub.service "$(DESTDIR)$(PREFIX)/lib/systemd/system/forkhub.service"
+	install -Dm644 systemd/forkhub.timer "$(DESTDIR)$(PREFIX)/lib/systemd/system/forkhub.timer"
+	install -d "$(DESTDIR)/etc/forkhub/repos.d"
+	install -m664 repos.d/*.conf "$(DESTDIR)/etc/forkhub/repos.d/"
+
+test:
+	bash tests/test-forkhub.sh
+
+check:
+	bash -n bin/forkhub tests/*.sh
+	@if command -v shellcheck >/dev/null 2>&1; then \
+		shellcheck -e SC2034 bin/forkhub tests/*.sh; \
+	fi
