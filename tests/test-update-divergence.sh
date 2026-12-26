@@ -14,6 +14,10 @@ W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
 
 export FORKHUB_CONF_DIR="$W/conf"
+export GIT_CONFIG_SYSTEM="$W/gitconfig.system"
+export GIT_CONFIG_GLOBAL="$W/gitconfig.global"
+: > "$GIT_CONFIG_SYSTEM"
+: > "$GIT_CONFIG_GLOBAL"
 unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS || true
 mkdir -p "$FORKHUB_CONF_DIR"
 : > "$W/hook.log"
