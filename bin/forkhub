@@ -284,6 +284,13 @@ cmd_sync_upstream() {
     local tmp_root="" candidate
     for candidate in "${FORKHUB_TMPDIR:-}" /zt/.tmp "${TMPDIR:-}" /var/tmp /tmp; do
         [[ -n "$candidate" ]] || continue
+        if [[ "$candidate" == /zt/.tmp ]]; then
+            if [[ -d "$candidate" && -w "$candidate" ]]; then
+                tmp_root="$candidate"
+                break
+            fi
+            continue
+        fi
         if mkdir -p "$candidate" 2>/dev/null && [[ -w "$candidate" ]]; then
             tmp_root="$candidate"
             break
@@ -1249,7 +1256,7 @@ remote="${add_remote}"
 branch="${add_branch}"
 group="${add_group}"
 auto_update=true
-post_update="chmod -R g+rwX ${add_dir} 2>/dev/null || true"
+post_update=""
 _CONF_
 
     chmod 664 "$conf_file" 2>/dev/null || true
