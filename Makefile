@@ -8,7 +8,7 @@ install:
 	install -Dm644 systemd/forkhub.service "$(DESTDIR)$(PREFIX)/lib/systemd/system/forkhub.service"
 	install -Dm644 systemd/forkhub.timer "$(DESTDIR)$(PREFIX)/lib/systemd/system/forkhub.timer"
 	install -d "$(DESTDIR)/etc/forkhub/repos.d"
-	install -m664 repos.d/*.conf "$(DESTDIR)/etc/forkhub/repos.d/"
+	install -m664 -g wheel repos.d/*.conf "$(DESTDIR)/etc/forkhub/repos.d/"
 
 test:
 	bash tests/test-forkhub.sh
