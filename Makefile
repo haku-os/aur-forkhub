@@ -7,10 +7,10 @@ install:
 	install -Dm755 bin/forkhub "$(DESTDIR)$(PREFIX)/bin/forkhub"
 	install -Dm644 systemd/forkhub.service "$(DESTDIR)$(PREFIX)/lib/systemd/system/forkhub.service"
 	install -Dm644 systemd/forkhub.timer "$(DESTDIR)$(PREFIX)/lib/systemd/system/forkhub.timer"
-	install -d "$(DESTDIR)/etc/forkhub/repos.d"
+	install -dm775 "$(DESTDIR)/etc/forkhub/repos.d"
 	install -m664 repos.d/*.conf "$(DESTDIR)/etc/forkhub/repos.d/"
 	@if [ "$$(id -u)" -eq 0 ] && getent group wheel >/dev/null 2>&1; then \
-		chgrp wheel "$(DESTDIR)/etc/forkhub/repos.d/"*.conf; \
+		chgrp wheel "$(DESTDIR)/etc/forkhub/repos.d" "$(DESTDIR)/etc/forkhub/repos.d/"*.conf; \
 	fi
 
 test:
