@@ -16,6 +16,7 @@ install:
 test:
 	bash tests/test-forkhub.sh
 	bash tests/test-update-divergence.sh
+	bash tests/test-sync-contract.sh
 
 check:
 	bash -n bin/forkhub tests/*.sh

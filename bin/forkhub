@@ -16,7 +16,8 @@ elif [[ -d "/etc/forkhub/repos.d" ]] && compgen -G "/etc/forkhub/repos.d/*.conf"
 else
     CONF_DIR="${SCRIPT_DIR}/repos.d"
 fi
-LOG_FILE="/var/log/forkhub.log"
+LOG_FILE="${FORKHUB_LOG_FILE:-/var/log/forkhub.log}"
+WRITE_LOG=true
 
 # Paleta de colores si hay TTY
 if [[ -t 1 ]]; then
@@ -37,8 +38,12 @@ log() {
     local msg
     msg="[$(date "+%Y-%m-%d %H:%M:%S")] [$target] $*"
     echo -e "$msg"
-    if [[ -w "$LOG_FILE" ]] || [[ ! -e "$LOG_FILE" && -w "/var/log" ]]; then
-        echo "$msg" >> "$LOG_FILE" 2>/dev/null || true
+    if [[ "$WRITE_LOG" == "true" ]]; then
+        local log_dir
+        log_dir="$(dirname "$LOG_FILE")"
+        if [[ -w "$LOG_FILE" ]] || [[ ! -e "$LOG_FILE" && -w "$log_dir" ]]; then
+            echo "$msg" >> "$LOG_FILE" 2>/dev/null || true
+        fi
     fi
 }
 
@@ -91,11 +96,15 @@ Comandos principales:
   ${CYAN}list / repos${RESET}                 Lista los repositorios registrados, rutas y upstreams.
 
 Opciones (para 'update', 'upstream' y 'sync-upstream'):
-  -n, --dry-run                Modo simulación: consulta remotos sin alterar ramas ni árboles.
+  -n, --dry-run                Modo simulación: consulta remotos sin alterar ramas ni árboles (no escribe log).
+  --check                      Solo lectura (sync-upstream): una pasada por la API sin clonar, push ni log.
   -g, --group <grupo>          Filtra únicamente repositorios del grupo indicado (ej. 'clavis', 'omarchy', 'neovim').
   -a, --all                    Procesa todos los repositorios aplicables (por defecto).
   -f, --force                  Fuerza el fetch/check incluso si auto_update es false.
   -h, --help                   Muestra esta ayuda.
+
+Salida estructurada de 'sync-upstream':
+  synced=N failed=M behind=K   Línea final parseable (exit 0 si failed=0; distinto de 0 si failed>0).
 
 Ejemplos:
   forkhub upstream
@@ -200,6 +209,7 @@ cmd_upstream() {
     local total=0
     local up_to_date=0
     local behind_count=0
+    local failed=0
 
     for c in "${confs[@]}"; do
         if ! load_config "$c"; then
@@ -232,6 +242,7 @@ cmd_upstream() {
             fi
         else
             status_badge="${RED}⚠️ Error API/Rama${RESET}"
+            failed=$((failed + 1))
         fi
 
         printf " %-18s %-9s %-14s %-30s %-31b %s\n" \
@@ -239,18 +250,26 @@ cmd_upstream() {
     done
 
     echo -e "${BOLD}========================================================================================================${RESET}"
-    echo -e " Resumen: ${BOLD}$total${RESET} forks auditados | ${GREEN}$up_to_date al día${RESET} | ${YELLOW}$behind_count con commits pendientes en upstream${RESET}"
+    echo -e " Resumen: ${BOLD}$total${RESET} forks auditados | ${GREEN}$up_to_date al día${RESET} | ${YELLOW}$behind_count con commits pendientes en upstream${RESET} | ${RED}$failed errores API${RESET}"
+    if [[ "$failed" -gt 0 ]]; then
+        return 1
+    fi
 }
 
 cmd_sync_upstream() {
     local target=""
     local group_filter=""
     local dry_run=false
+    local check_only=false
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -n|--dry-run)
                 dry_run=true
+                shift
+                ;;
+            --check)
+                check_only=true
                 shift
                 ;;
             -g|--group)
@@ -274,41 +293,57 @@ cmd_sync_upstream() {
         esac
     done
 
+    local read_only=false
+    if [[ "$dry_run" == "true" || "$check_only" == "true" ]]; then
+        read_only=true
+        WRITE_LOG=false
+    fi
+
     shopt -s nullglob
     local confs=("$CONF_DIR"/*.conf)
     shopt -u nullglob
 
-    local work_root
-    # /tmp es un tmpfs pequeño en esta estación. Los clones de sincronización
-    # pueden pesar GB, así que se prefiere /zt/.tmp (disco real) cuando existe.
-    local tmp_root="" candidate
-    for candidate in "${FORKHUB_TMPDIR:-}" /zt/.tmp "${TMPDIR:-}" /var/tmp /tmp; do
-        [[ -n "$candidate" ]] || continue
-        if [[ "$candidate" == /zt/.tmp ]]; then
-            if [[ -d "$candidate" && -w "$candidate" ]]; then
+    if ! command -v gh >/dev/null 2>&1; then
+        log "ERROR: Se requiere 'gh' (GitHub CLI) para sincronizar forks contra upstream."
+        printf 'synced=0 failed=1 behind=0\n'
+        return 1
+    fi
+
+    local work_root=""
+    if [[ "$read_only" == "false" ]]; then
+        # /tmp es un tmpfs pequeño en esta estación. Los clones de sincronización
+        # pueden pesar GB, así que se prefiere /zt/.tmp (disco real) cuando existe.
+        local tmp_root="" candidate
+        for candidate in "${FORKHUB_TMPDIR:-}" /zt/.tmp "${TMPDIR:-}" /var/tmp /tmp; do
+            [[ -n "$candidate" ]] || continue
+            if [[ "$candidate" == /zt/.tmp ]]; then
+                if [[ -d "$candidate" && -w "$candidate" ]]; then
+                    tmp_root="$candidate"
+                    break
+                fi
+                continue
+            fi
+            if mkdir -p "$candidate" 2>/dev/null && [[ -w "$candidate" ]]; then
                 tmp_root="$candidate"
                 break
             fi
-            continue
+        done
+        if [[ -z "$tmp_root" ]]; then
+            log "ERROR: no hay un directorio temporal escribible para sincronizar."
+            printf 'synced=0 failed=1 behind=0\n'
+            return 1
         fi
-        if mkdir -p "$candidate" 2>/dev/null && [[ -w "$candidate" ]]; then
-            tmp_root="$candidate"
-            break
-        fi
-    done
-    if [[ -z "$tmp_root" ]]; then
-        log "ERROR: no hay un directorio temporal escribible para sincronizar."
-        return 1
+        work_root="$(mktemp -d "${tmp_root%/}/forkhub-sync.XXXXXX")"
+        # El trap se ejecuta al salir del script, cuando `work_root` (local de esta
+        # función) ya no existe. Hay que fijar la ruta ahora; si no, cada
+        # sincronización deja el clon completo en /tmp y puede llenar el tmpfs.
+        # shellcheck disable=SC2064 # la expansión en el momento de crear el trap es intencional
+        trap "rm -rf $(printf '%q' "$work_root") 2>/dev/null || true" EXIT
     fi
-    work_root="$(mktemp -d "${tmp_root%/}/forkhub-sync.XXXXXX")"
-    # El trap se ejecuta al salir del script, cuando `work_root` (local de esta
-    # función) ya no existe. Hay que fijar la ruta ahora; si no, cada
-    # sincronización deja el clon completo en /tmp y puede llenar el tmpfs.
-    # shellcheck disable=SC2064 # la expansión en el momento de crear el trap es intencional
-    trap "rm -rf $(printf '%q' "$work_root") 2>/dev/null || true" EXIT
 
     local synced=0
     local skipped=0
+    local behind_count=0
     local failed=0
 
     for c in "${confs[@]}"; do
@@ -344,6 +379,13 @@ cmd_sync_upstream() {
         if [[ "$sync_strategy" == "manual" || "$sync_strategy" == "frozen" || "$sync_strategy" == "none" ]]; then
             log "[❄️ CONGELADO] $name tiene $behind commits pendientes en upstream pero su estrategia es $sync_strategy. Omitiendo sincronización automática."
             skipped=$((skipped + 1))
+            continue
+        fi
+
+        behind_count=$((behind_count + 1))
+
+        if [[ "$check_only" == "true" ]]; then
+            log "[CHECK] $name tiene $behind commits pendientes en ${upstream_repo}:${up_br} (estrategia: $sync_strategy)."
             continue
         fi
 
@@ -503,14 +545,18 @@ cmd_sync_upstream() {
     done
 
     CURRENT_TARGET="forkhub"
-    log "Sincronización upstream finalizada. Sincronizados: $synced | Al día: $skipped | Con errores/conflictos: $failed"
+    log "Sincronización upstream finalizada. Sincronizados: $synced | Al día: $skipped | Detrás: $behind_count | Con errores/conflictos: $failed"
+    printf 'synced=%d failed=%d behind=%d\n' "$synced" "$failed" "$behind_count"
+    if [[ "$failed" -gt 0 ]]; then
+        return 1
+    fi
 }
 
 cmd_status() {
     if [[ "${1:-}" == "--upstream" || "${1:-}" == "-u" ]]; then
         shift
         cmd_upstream "$@"
-        return 0
+        return $?
     fi
 
     shopt -s nullglob
@@ -1054,6 +1100,10 @@ cmd_update() {
                 ;;
         esac
     done
+
+    if [[ "$dry_run" == "true" ]]; then
+        WRITE_LOG=false
+    fi
 
     shopt -s nullglob
     local confs=("$CONF_DIR"/*.conf)
