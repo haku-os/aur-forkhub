@@ -78,13 +78,14 @@ if getent group wheel >/dev/null 2>&1 && { [[ "$(id -u)" -eq 0 ]] || command -v 
     sample_conf="$(find "${WHEEL_STAGE}/etc/forkhub/repos.d" -name '*.conf' | head -n1)"
     conf_group="$(stat -c '%G' "$sample_conf")"
   else
-    read -r dir_group conf_group < <(fakeroot -- bash -c '
+    read -r dir_group conf_group < <(fakeroot -- bash -s -- "$REPO_ROOT" "$WHEEL_STAGE" <<'EOF'
       set -euo pipefail
       make -C "$1" DESTDIR="$2" PREFIX=/usr install >/dev/null
       d="$(stat -c "%G" "$2/etc/forkhub/repos.d")"
       f="$(find "$2/etc/forkhub/repos.d" -name "*.conf" | head -n1)"
       printf "%s %s\n" "$d" "$(stat -c "%G" "$f")"
-    ' _ "$REPO_ROOT" "$WHEEL_STAGE")
+EOF
+    )
   fi
   if [[ "$dir_group" == "wheel" && "$conf_group" == "wheel" ]]; then
     ok "make install asigna grupo wheel a /etc/forkhub/repos.d y repos.d/*.conf"
