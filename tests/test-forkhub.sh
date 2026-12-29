@@ -49,5 +49,49 @@ else
   fail "make install omitió artefactos esperados"
 fi
 
+# 5. Permisos de /etc/forkhub/repos.d (0775) y *.conf (0664), más grupo wheel bajo root/fakeroot
+dir_mode="$(stat -c '%a' "${STAGE}/etc/forkhub/repos.d")"
+if [[ "$dir_mode" == "775" ]]; then
+  ok "make install crea /etc/forkhub/repos.d con modo 0775"
+else
+  fail "make install creó /etc/forkhub/repos.d con modo ${dir_mode} (esperado 775)"
+fi
+
+bad_conf_modes=0
+for conf in "${STAGE}/etc/forkhub/repos.d/"*.conf; do
+  conf_mode="$(stat -c '%a' "$conf")"
+  if [[ "$conf_mode" != "664" ]]; then
+    fail "${conf##*/} quedó con modo ${conf_mode} (esperado 664)"
+    bad_conf_modes=$((bad_conf_modes + 1))
+  fi
+done
+if (( bad_conf_modes == 0 )); then
+  ok "make install deja repos.d/*.conf con modo 0664"
+fi
+
+if getent group wheel >/dev/null 2>&1 && { [[ "$(id -u)" -eq 0 ]] || command -v fakeroot >/dev/null 2>&1; }; then
+  WHEEL_STAGE="$(mktemp -d)"
+  trap 'rm -rf "$STAGE" "$WHEEL_STAGE"' EXIT
+  if [[ "$(id -u)" -eq 0 ]]; then
+    make -C "$REPO_ROOT" DESTDIR="$WHEEL_STAGE" PREFIX=/usr install >/dev/null
+    dir_group="$(stat -c '%G' "${WHEEL_STAGE}/etc/forkhub/repos.d")"
+    sample_conf="$(find "${WHEEL_STAGE}/etc/forkhub/repos.d" -name '*.conf' | head -n1)"
+    conf_group="$(stat -c '%G' "$sample_conf")"
+  else
+    read -r dir_group conf_group < <(fakeroot -- bash -c '
+      set -euo pipefail
+      make -C "$1" DESTDIR="$2" PREFIX=/usr install >/dev/null
+      d="$(stat -c "%G" "$2/etc/forkhub/repos.d")"
+      f="$(find "$2/etc/forkhub/repos.d" -name "*.conf" | head -n1)"
+      printf "%s %s\n" "$d" "$(stat -c "%G" "$f")"
+    ' _ "$REPO_ROOT" "$WHEEL_STAGE")
+  fi
+  if [[ "$dir_group" == "wheel" && "$conf_group" == "wheel" ]]; then
+    ok "make install asigna grupo wheel a /etc/forkhub/repos.d y repos.d/*.conf"
+  else
+    fail "make install asignó grupos dir=${dir_group}, conf=${conf_group} (esperado wheel)"
+  fi
+fi
+
 printf 'Resumen test-forkhub: %d OK, %d FAIL\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
